@@ -101,14 +101,16 @@ fn main() {
             .collect();
 
         // Generate random VARCHAR values for column "name" (short strings, 3-12 chars).
-        let name_values: Vec<String> = (0..batch_size)
-            .map(|_| random_string(&mut rng, 3, 12))
-            .collect();
+        let name_column = VarcharColumnBatch::from_values(
+            "name",
+            (0..batch_size).map(|_| random_string(&mut rng, 3, 12)),
+        );
 
         // Generate random VARCHAR values for column "description" (longer strings, 10-50 chars).
-        let desc_values: Vec<String> = (0..batch_size)
-            .map(|_| random_string(&mut rng, 10, 50))
-            .collect();
+        let desc_column = VarcharColumnBatch::from_values(
+            "description",
+            (0..batch_size).map(|_| random_string(&mut rng, 10, 50)),
+        );
 
         row_offset += batch_size;
 
@@ -122,14 +124,8 @@ fn main() {
                     name: "active".to_string(),
                     values: bool_values,
                 }),
-                ColumnBatch::Varchar(VarcharColumnBatch {
-                    name: "name".to_string(),
-                    values: name_values,
-                }),
-                ColumnBatch::Varchar(VarcharColumnBatch {
-                    name: "description".to_string(),
-                    values: desc_values,
-                }),
+                ColumnBatch::Varchar(name_column),
+                ColumnBatch::Varchar(desc_column),
             ],
             num_rows: batch_size,
         }))

@@ -48,21 +48,21 @@ fn test_boolean_entropy_empty() {
 
 #[test]
 fn test_varchar_char_count() {
-    let values = vec!["abc".to_string(), "de".to_string()];
+    let values = ["abc", "de"].into_iter().collect();
     let count = calculate_varchar_char_count(&values);
     assert_eq!(count, 5);
 }
 
 #[test]
 fn test_varchar_char_count_empty() {
-    let values: Vec<String> = vec![];
+    let values = std::iter::empty::<&str>().collect();
     let count = calculate_varchar_char_count(&values);
     assert_eq!(count, 0);
 }
 
 #[test]
 fn test_varchar_char_count_empty_strings() {
-    let values = vec!["".to_string(), "".to_string()];
+    let values = ["", ""].into_iter().collect();
     let count = calculate_varchar_char_count(&values);
     assert_eq!(count, 0);
 }

@@ -39,10 +39,7 @@ fn test_batch_get_set_boolean() {
 fn test_batch_get_set_varchar() {
     let batch = Batch {
         columns: vec![
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "s".to_string(),
-                values: vec!["hello".to_string(), "world".to_string()],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("s", ["hello", "world"])),
         ],
         num_rows: 2,
     };
@@ -75,17 +72,17 @@ fn test_batch_set_int64() {
 fn test_batch_set_varchar() {
     let mut batch = Batch {
         columns: vec![
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "s".to_string(),
-                values: vec!["a".to_string(), "b".to_string()],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("s", ["a", "b"])),
         ],
         num_rows: 2,
     };
 
     batch.set(0, 0, CellValue::Varchar("replaced".to_string())).unwrap();
+    assert_eq!(batch.get(0, 0), Some(CellValue::Varchar("replaced".to_string())));
+    assert_eq!(batch.get(0, 1), Some(CellValue::Varchar("b".to_string())));
+    batch.set(0, 0, CellValue::Varchar(String::new())).unwrap();
     if let ColumnBatch::Varchar(col) = &batch.columns[0] {
-        assert_eq!(col.values, vec!["replaced".to_string(), "b".to_string()]);
+        assert_eq!(col.values.iter().collect::<Vec<_>>(), ["", "b"]);
     } else {
         panic!("Expected Varchar column");
     }
@@ -95,18 +92,9 @@ fn test_batch_set_varchar() {
 fn test_batch_concatenation_simulation() {
     let mut batch = Batch {
         columns: vec![
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "s1".to_string(),
-                values: vec!["Hello".to_string(), "Foo".to_string()],
-            }),
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "s2".to_string(),
-                values: vec!["World".to_string(), "Bar".to_string()],
-            }),
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "s3".to_string(),
-                values: vec!["".to_string(), "".to_string()],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("s1", ["Hello", "Foo"])),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("s2", ["World", "Bar"])),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("s3", ["", ""])),
         ],
         num_rows: 2,
     };
@@ -122,7 +110,7 @@ fn test_batch_concatenation_simulation() {
     }
 
     if let ColumnBatch::Varchar(col) = &batch.columns[2] {
-        assert_eq!(col.values, vec!["Hello World".to_string(), "Foo Bar".to_string()]);
+        assert_eq!(col.values.iter().collect::<Vec<_>>(), ["Hello World", "Foo Bar"]);
     } else {
         panic!("Expected Varchar column");
     }

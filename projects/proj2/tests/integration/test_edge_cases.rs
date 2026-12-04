@@ -5,16 +5,9 @@ use super::utils::{deserialize_file, serialize_batches};
 fn test_roundtrip_mixed_strings() {
     let batch = Batch {
         columns: vec![
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "mixed".to_string(),
-                values: vec![
-                    "".to_string(),
-                    "a".to_string(),
-                    " ".to_string(),
-                    "hello\nworld".to_string(),
-                    "tab\there".to_string(),
-                ],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values(
+                "mixed", ["", "a", " ", "hello\nworld", "tab\there"],
+            )),
         ],
         num_rows: 5,
     };
@@ -28,11 +21,7 @@ fn test_roundtrip_mixed_strings() {
     assert_eq!(deserialized.len(), 1);
     match &deserialized[0].columns[0] {
         ColumnBatch::Varchar(col) => {
-            assert_eq!(col.values[0], "");
-            assert_eq!(col.values[1], "a");
-            assert_eq!(col.values[2], " ");
-            assert_eq!(col.values[3], "hello\nworld");
-            assert_eq!(col.values[4], "tab\there");
+            assert_eq!(col.values.iter().collect::<Vec<_>>(), ["", "a", " ", "hello\nworld", "tab\there"]);
         }
         _ => panic!("Expected Varchar column"),
     }
@@ -81,10 +70,7 @@ fn test_roundtrip_empty_table() {
                 name: "active".to_string(),
                 values: vec![],
             }),
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "text".to_string(),
-                values: vec![],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", std::iter::empty::<&str>())),
         ],
         num_rows: 0,
     };

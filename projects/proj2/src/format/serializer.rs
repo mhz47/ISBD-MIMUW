@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use super::{Batch, ColumnBatch, FileFooter, ColumnSchema, PAGE_SIZE};
-use super::footer::{MAGIC_HEADER, MAGIC_FOOTER, serialize_footer};
+use super::footer::{MAGIC_HEADER, MAGIC_FOOTER, serialize_footer, serialized_footer_size, validate_footer_size};
 use crate::encoding;
 
 /// Streaming serializer: accepts an iterator of batches, writes pages to disk.
@@ -29,6 +29,14 @@ where
 
     for batch_result in batch_iter {
         let batch = batch_result?;
+        for (col_idx, col) in batch.columns.iter().enumerate() {
+            if col.len() != batch.num_rows {
+                return Err(format!(
+                    "Batch {} column {} has {} values, expected {}",
+                    batch_idx, col_idx, col.len(), batch.num_rows
+                ));
+            }
+        }
 
         let schemas = if let Some(schemas) = &mut column_schemas {
             // Validate consistency with the first batch.
@@ -43,6 +51,12 @@ where
                     return Err(format!(
                         "Batch {} column {} has type {:?}, expected {:?}",
                         batch_idx, col_idx, col.column_type(), first_col.column_type
+                    ));
+                }
+                if col.name() != first_col.name {
+                    return Err(format!(
+                        "Batch {} column {} has name {:?}, expected {:?}",
+                        batch_idx, col_idx, col.name(), first_col.name
                     ));
                 }
             }
@@ -78,7 +92,7 @@ where
                         encoding::pack_bits(&c.values[row_start..row_end])
                     }
                     ColumnBatch::Varchar(c) => {
-                        encoding::encode_varchar_page(&c.values[row_start..row_end])
+                        encoding::encode_varchar_page(&c.values, row_start..row_end)
                             .map_err(|e| format!("Failed to encode VARCHAR page: {}", e))?
                     }
                 };
@@ -117,6 +131,7 @@ where
         num_columns: column_schemas.as_ref().unwrap().len() as u64,
         columns: column_schemas.unwrap(),
     };
+    validate_footer_size(serialized_footer_size(&footer))?;
     let footer_bytes = serialize_footer(&footer);
 
     // Write footer, footer_length, and magic footer.

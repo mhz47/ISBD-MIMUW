@@ -119,15 +119,17 @@ Każda wartość boolean zajmuje dokładnie 1 bit (true = 1, false = 0), pakowan
 
 #### ZSTD dla VARCHAR
 
-Napis VARCHAR jest kodowany jako: długość (varint) + dane (bajty UTF-8). Każdy page jest następnie niezależnie kompresowany algorytmem ZSTD, który oferuje wysoki stopień skrócenia przy szybkiej dekompresji.
+Page VARCHAR zawiera `N + 1` offsetów liczonych od początku tekstu danego page'a. Delty offsetów są kodowane przez VLE jako liczby `u64`, po czym następuje jeden ciąg bajtów UTF-8. Obie części tworzą jedną ramkę ZSTD. Czytnik pobiera ze stopki liczbę wierszy `N` i po dekompresji odczytuje `N + 1` varintów. Pierwszy koduje zero, a kolejne kodują różnice offsetów. Pozostałe bajty zawierają tekst strony.
 
 ### Reprezentacja w pamięci
+
+Kolumna VARCHAR w batchu przechowuje jeden `String` i `Vec<usize>` z `N + 1` offsetami bajtowymi. Pierwszy offset wynosi zero, ostatni wskazuje koniec bufora, a wartość wiersza `i` zajmuje zakres `offsets[i]..offsets[i+1]`. Pusty napis ma równe offsety początku i końca. Użyta część obu buforów zajmuje `B + (N + 1) × size_of::<usize>()` bajtów, gdzie `B` jest łączną długością tekstu UTF-8. Kolumnę można zbudować przez `VarcharColumnBatch::from_values(name, values)`.
 
 Dane w pamięci są przechowywane w formacie SoA, co optymalizuje lokalność cache i umożliwia operacje SIMD. Deserializator używa strumieniowego odczytu pliku i wczytuje tylko page potrzebny dla danego batcha. Liczba wierszy per page jest odczytywana z tablicy `page_row_counts` w stopce, więc deserializator wie dokładnie, ile wartości zdekodować (kluczowe dla bit-packingu BOOLEAN, gdzie liczba bitów musi zgadzać się z liczbą wierszy). Dla kolumn BOOLEAN odczytywane są tylko potrzebne bity z page'a, dla INT64 i VARCHAR dekodowany jest jeden page na raz. Oznacza to, że żadna kolumna nie jest w całości ładowana do pamięci, a w RAM znajduje się tylko jeden page.
 
 ### Semantyka batchy i page'ów
 
-Serializator akceptuje batche o dowolnym rozmiarze. Zależność między batchami wejściowymi a page'ami na dysku zależy od rozmiaru batcha:
+Serializator akceptuje batche o dowolnym rozmiarze. Każda kolumna musi zawierać dokładnie `num_rows` wartości, a kolejne batche muszą mieć te same nazwy i typy kolumn na tych samych pozycjach. Zależność między batchami wejściowymi a page'ami na dysku zależy od rozmiaru batcha:
 
 | Rozmiar batcha | Serializacja | Deserializacja |
 |----------------|--------------|----------------|
@@ -138,7 +140,7 @@ Niezależnie od rozmiaru batcha, dane są zawsze bitowo identyczne po roundtripi
 
 ### Wymagania pamięciowe
 
-Zużycie RAM nie rośnie wraz z rozmiarem pliku. Zależy ono od trzech czynników:
+Indeks stron w stopce zajmuje pamięć proporcjonalną do łącznej liczby stron. Poza indeksem zużycie pamięci zależy od trzech czynników.
 
 1. **Liczba kolumn** - każda kolumna wymaga jednego page'a danych w pamięci na raz. Więcej kolumn oznacza proporcjonalnie więcej RAM.
 
@@ -156,14 +158,14 @@ Format obsługuje bardzo duże pliki:
 
 - **INT64** - pełny zakres i64 (−2⁶³ … 2⁶³−1), kodowany jako delta + ZigZag + varint (do 9 bajtów na wartość),
 - **BOOLEAN** - 1 bit na wartość,
-- **VARCHAR** - każdy napis może mieć do ~9.2 EB (2⁶³−1 bajtów), kodowany jako długość (varint) + bajty UTF-8, kompresja ZSTD per page (teoretycznie page z samymi tak długimi napisami przekroczyłby możliwy zakres rozmiaru page'a w stopce (u64), ale w praktyce jest to niemożliwe ze względu ograniczenia sprzętowe),
+- **VARCHAR** - końcowy offset `u64` może wskazać do 2⁶⁴−1 bajtów tekstu w jednym page'u. Długość napisu wynika z różnicy dwóch offsetów. Przy zapisie tekst i `N + 1` varintów trafiają do jednego `Vec<u8>`. Jeśli varinty zajmują `L` bajtów, górna granica rozmiaru tekstu w tym buforze wynosi `isize::MAX - L` bajtów. W praktyce rozmiar strony ograniczają dostępna pamięć i przestrzeń adresowa,
 - **liczba wierszy** - do 2⁶⁴−1, zapisane jako u64 w stopce,
 - **liczba kolumn** - bez sztywnego limitu (ochrona przed przekroczeniem pamięci: limit rozmiaru stopki do 64 MB)*,
 - **rozmiar pliku** - do ~16 EB (2⁶⁴−1 bajtów), ograniczony offsetami u64 page'ów.
 
-Praktycznym limitem dla większości użycia jest przestrzeń dyskowa i czas przetwarzania, a nie pamięć. Strumieniowa architektura gwarantuje, że zużycie RAM pozostaje proporcjonalne do liczby kolumn i rozmiaru page'a, niezależnie od liczby wierszy w pliku.
+Przetwarzanie pliku wymaga pamięci na bieżący batch, bufory kodowania lub dekodowania oraz indeks stron.
 
-<small>\* Limit rozmiaru stopki chroni przed atakami DoS i przekroczeniem pamięci: złośliwy plik z milionem kolumn lub stron spowodowałby błąd przy deserializacji, zanim zostanie zaalokowana duża ilość pamięci. W praktyce stopka rośnie proporcjonalnie do liczby kolumn × liczby page'ów.</small>
+<small>\* Limit 64 MiB dotyczy zakodowanej stopki. Oprócz schematu zawiera ona po 20 bajtów na stronę każdej kolumny. Serializator sprawdza rozmiar przed zakodowaniem stopki, a czytnik przed zaalokowaniem jej bufora. Przed alokacją wektorów parser sprawdza też, czy zadeklarowane wpisy kolumn i stron mieszczą się w pozostałych bajtach stopki. Te kontrole ograniczają ryzyko odmowy usługi (DoS) przez wymuszenie nadmiernej alokacji na podstawie zawyżonego rozmiaru stopki lub zawyżonych liczników.</small>
 
 ### Bezpieczeństwo transakcyjne
 
