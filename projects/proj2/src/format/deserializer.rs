@@ -207,7 +207,7 @@ fn validate_page(
     }
     Ok(())
 }
-    
+
 /// Read and decode a page after checking its location and size in the footer.
 fn read_page(
     file: &mut File,
