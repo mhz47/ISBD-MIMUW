@@ -64,7 +64,22 @@ pub struct VarcharValues {
     offsets: Vec<usize>,
 }
 
+impl Default for VarcharValues {
+    fn default() -> Self {
+        Self {
+            data: String::new(),
+            offsets: vec![0],
+        }
+    }
+}
+
 impl VarcharValues {
+    /// Append one value and record its end offset.
+    pub fn push(&mut self, value: &str) {
+        self.data.push_str(value);
+        self.offsets.push(self.data.len());
+    }
+
     pub fn len(&self) -> usize {
         self.offsets.len() - 1
     }
@@ -118,13 +133,11 @@ impl VarcharValues {
 
 impl<T: AsRef<str>> FromIterator<T> for VarcharValues {
     fn from_iter<I: IntoIterator<Item = T>>(values: I) -> Self {
-        let mut data = String::new();
-        let mut offsets = vec![0];
+        let mut column = Self::default();
         for value in values {
-            data.push_str(value.as_ref());
-            offsets.push(data.len());
+            column.push(value.as_ref());
         }
-        Self { data, offsets }
+        column
     }
 }
 

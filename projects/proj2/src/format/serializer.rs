@@ -1,20 +1,23 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use super::{Batch, ColumnBatch, FileFooter, ColumnSchema, PAGE_SIZE};
 use super::footer::{MAGIC_HEADER, MAGIC_FOOTER, serialize_footer, serialized_footer_size, validate_footer_size};
 use crate::encoding;
 
 /// Streaming serializer: accepts an iterator of batches, writes pages to disk.
-pub fn serialize_to_file<I>(batch_iter: I, path: &str) -> Result<(), String>
+pub fn serialize_to_file<I>(batch_iter: I, path: impl AsRef<Path>) -> Result<(), String>
 where
     I: Iterator<Item = Result<Batch, String>>,
 {
     // Create temporary file.
-    let tmp_path = format!("{}.tmp", path);
-    let file = File::create(&tmp_path)
-        .map_err(|e| format!("Failed to create temp file: {}", e))?;
+    let path = path.as_ref();
+    let mut tmp_path = path.as_os_str().to_owned();
+    tmp_path.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_path);
+    let file = File::create(&tmp_path).map_err(|e| format!("Failed to create temp file: {}", e))?;
+    let mut guard = TempFileGuard::new(&tmp_path);
     let mut writer = BufWriter::new(file);
-    let mut guard = TempFileGuard::new(tmp_path.clone());
 
     // Write magic header.
     writer.write_all(MAGIC_HEADER)
@@ -23,7 +26,7 @@ where
     // Collect metadata and write pages batch by batch.
     // Each batch produces one or more pages per column (if batch > PAGE_SIZE, it splits).
     let mut column_schemas: Option<Vec<ColumnSchema>> = None;
-    let mut total_rows: usize = 0;
+    let mut total_rows: u64 = 0;
     let mut batch_idx: usize = 0;
     let mut current_offset = MAGIC_HEADER.len() as u64;
 
@@ -113,7 +116,9 @@ where
             }
         }
 
-        total_rows += batch.num_rows;
+        total_rows = total_rows
+            .checked_add(batch.num_rows as u64)
+            .ok_or("ISBD row count exceeds u64")?;
         batch_idx += 1;
     }
     
@@ -127,7 +132,7 @@ where
 
     // Build footer metadata with collected page offsets and sizes.
     let footer = FileFooter {
-        num_rows: total_rows as u64,
+        num_rows: total_rows,
         num_columns: column_schemas.as_ref().unwrap().len() as u64,
         columns: column_schemas.unwrap(),
     };
@@ -147,12 +152,15 @@ where
         .map_err(|e| format!("Failed to flush: {}", e))?;
     drop(writer);
 
-    // Disarm the guard so the temp file is not removed on drop.
-    guard.disarm();
-
     // Atomically rename the temp file to the final path.
-    std::fs::rename(&tmp_path, path)
-        .map_err(|e| format!("Failed to rename {} to {}: {}", tmp_path, path, e))?;
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        format!(
+            "Failed to rename {} to {}: {e}",
+            tmp_path.display(),
+            path.display()
+        )
+    })?;
+    guard.disarm();
 
     Ok(())
 }
@@ -160,13 +168,13 @@ where
 
 /// Guard that automatically removes the temporary file on drop if it's still active.
 /// This ensures that a failed serialization doesn't leave a stale `.tmp` file on disk.
-struct TempFileGuard {
-    path: String,
+struct TempFileGuard<'a> {
+    path: &'a Path,
     active: bool,
 }
 
-impl TempFileGuard {
-    fn new(path: String) -> Self {
+impl<'a> TempFileGuard<'a> {
+    fn new(path: &'a Path) -> Self {
         Self { path, active: true }
     }
 
@@ -175,11 +183,11 @@ impl TempFileGuard {
     }
 }
 
-impl Drop for TempFileGuard {
+impl Drop for TempFileGuard<'_> {
     fn drop(&mut self) {
         if self.active {
             // Clean up the temporary file if serialization failed.
-            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(self.path);
         }
     }
 }

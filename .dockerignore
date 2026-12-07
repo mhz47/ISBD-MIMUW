@@ -1,0 +1,9 @@
+**
+!projects/proj2/Cargo.toml
+!projects/proj2/src/
+!projects/proj2/src/**
+!projects/proj3/Cargo.toml
+!projects/proj3/Cargo.lock
+!projects/proj3/src/
+!projects/proj3/src/**
+!projects/proj3/apps/server.rs

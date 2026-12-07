@@ -1,3 +1,4 @@
+use isbd_dbms::format::{Batch, BooleanColumnBatch, ColumnBatch, Int64ColumnBatch};
 use isbd_dbms::metrics::{calculate_entropy_from_counts, calculate_int64_average, calculate_metrics_stream, calculate_varchar_char_count};
 
 #[test]
@@ -75,4 +76,35 @@ fn test_streaming_metrics_error_propagation() {
     let result = calculate_metrics_stream(iter);
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("simulated deserialization error"));
+}
+
+#[test]
+fn test_streaming_metrics_rejects_schema_changes() {
+    let int_column = |name: &str| {
+        ColumnBatch::Int64(Int64ColumnBatch {
+            name: name.into(),
+            values: vec![1],
+        })
+    };
+    let first_batch = Batch {
+        columns: vec![int_column("a"), int_column("b")],
+        num_rows: 1,
+    };
+    let boolean_column = ColumnBatch::Boolean(BooleanColumnBatch {
+        name: "a".into(),
+        values: vec![true],
+    });
+    for (columns, expected_error) in [
+        (vec![int_column("a")], "has 1 columns, expected 2"),
+        (vec![int_column("b"), int_column("a")], "has name \"b\""),
+        (vec![boolean_column, int_column("b")], "and type Boolean"),
+    ] {
+        let second_batch = Batch {
+            columns,
+            num_rows: 1,
+        };
+        let batches = [Ok(first_batch.clone()), Ok(second_batch)];
+        let err = calculate_metrics_stream(batches.into_iter()).unwrap_err();
+        assert!(err.contains(expected_error), "{err}");
+    }
 }

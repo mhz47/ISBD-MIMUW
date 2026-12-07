@@ -1,5 +1,5 @@
-pub const MAGIC_HEADER: &[u8] = b"ISBD1";
-pub const MAGIC_FOOTER: &[u8] = b"1DBSI";
+pub const MAGIC_HEADER: &[u8] = b"ISBD2";
+pub const MAGIC_FOOTER: &[u8] = b"2DBSI";
 
 /// Size of the footer length field (u64 little-endian).
 pub const FOOTER_LENGTH_SIZE: usize = 8;
@@ -7,6 +7,25 @@ pub const MAX_FOOTER_SIZE: u64 = 64 * 1024 * 1024;
 
 const COLUMN_HEADER_SIZE: usize = 13;
 const PAGE_METADATA_SIZE: usize = 20;
+const FOOTER_HEADER_SIZE: u64 = 16;
+
+/// Maximum number of pages per column when all columns have the same page count.
+/// Returns zero if the schema is empty or a page for every column would not fit.
+pub fn max_pages_per_column<'a>(column_names: impl IntoIterator<Item = &'a str>) -> usize {
+    let (schema_size, pages_size) = column_names.into_iter().fold(
+        (FOOTER_HEADER_SIZE, 0),
+        |(schema_size, pages_size), name| {
+            (
+                schema_size + COLUMN_HEADER_SIZE as u64 + name.len() as u64,
+                pages_size + PAGE_METADATA_SIZE as u64,
+            )
+        },
+    );
+    MAX_FOOTER_SIZE
+        .saturating_sub(schema_size)
+        .checked_div(pages_size)
+        .unwrap_or_default() as usize
+}
 
 pub(crate) fn validate_footer_size(size: u64) -> Result<(), String> {
     if size > MAX_FOOTER_SIZE {
@@ -20,7 +39,7 @@ pub(crate) fn validate_footer_size(size: u64) -> Result<(), String> {
 
 pub(crate) fn serialized_footer_size(footer: &super::FileFooter) -> u64 {
     // Two u64 counters, then one length, type and two page counters per column.
-    16 + footer.columns.iter().map(|col| {
+    FOOTER_HEADER_SIZE + footer.columns.iter().map(|col| {
         COLUMN_HEADER_SIZE as u64 + col.name.len() as u64
             + 8 * col.page_offsets.len() as u64
             + 8 * col.page_compressed_sizes.len() as u64

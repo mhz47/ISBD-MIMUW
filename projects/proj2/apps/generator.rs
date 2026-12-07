@@ -1,5 +1,7 @@
-use isbd_dbms::format::{Batch, ColumnBatch, Int64ColumnBatch, BooleanColumnBatch, VarcharColumnBatch, PAGE_SIZE};
 use isbd_dbms::format::serializer;
+use isbd_dbms::format::{
+    Batch, BooleanColumnBatch, ColumnBatch, Int64ColumnBatch, VarcharColumnBatch, PAGE_SIZE,
+};
 use rand::Rng;
 use std::env;
 use std::path::Path;
@@ -74,17 +76,13 @@ fn main() {
         }
     }
 
-    let mut row_offset = 0;
-    let mut current_int64: i64 = rand::thread_rng().gen_range(0..1000);
     let mut rng = rand::thread_rng();
+    let mut current_int64: i64 = rng.gen_range(0..1000);
 
-    let batch_stream = std::iter::from_fn(move || {
-        if row_offset >= num_rows {
-            return None;
-        }
-
-        let remaining = num_rows - row_offset;
-        let batch_size = std::cmp::min(PAGE_SIZE, remaining);
+    // An empty batch still supplies the schema for a file with zero rows.
+    let num_batches = num_rows.div_ceil(PAGE_SIZE).max(1);
+    let batch_stream = (0..num_batches).map(move |batch_index| {
+        let batch_size = (num_rows - batch_index * PAGE_SIZE).min(PAGE_SIZE);
 
         // Generate INT64 values.
         let int64_values: Vec<i64> = (0..batch_size)
@@ -112,9 +110,7 @@ fn main() {
             (0..batch_size).map(|_| random_string(&mut rng, 10, 50)),
         );
 
-        row_offset += batch_size;
-
-        Some(Ok(Batch {
+        Ok(Batch {
             columns: vec![
                 ColumnBatch::Int64(Int64ColumnBatch {
                     name: "id".to_string(),
@@ -128,13 +124,12 @@ fn main() {
                 ColumnBatch::Varchar(desc_column),
             ],
             num_rows: batch_size,
-        }))
+        })
     });
 
     serializer::serialize_to_file(batch_stream, &output_path)
         .expect("Failed to serialize file");
 
-    let num_batches = (num_rows + PAGE_SIZE - 1) / PAGE_SIZE;
     println!(
         "Generated file: {} ({} rows in {} batch(es), 1 INT64 + 1 BOOLEAN + 2 VARCHAR)",
         output_path, num_rows, num_batches

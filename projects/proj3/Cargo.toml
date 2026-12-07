@@ -1,0 +1,39 @@
+[package]
+name = "isbd-server"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+authors = ["Marta Hering-Zagrocka"]
+
+[dependencies]
+async-stream = "0.3"
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
+bytes = "1"
+csv-core = "0.1.13"
+futures-core = "0.3"
+isbd-dbms = { path = "../proj2" }
+memchr = "2"
+mime = "0.3"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[lib]
+name = "isbd_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "isbd-server"
+path = "apps/server.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration/mod.rs"

@@ -116,3 +116,24 @@ fn test_serialize_oversized_footer() {
     let result = serialize_to_file(std::iter::once(Ok(batch)), "/tmp/test_oversized_write_footer.isbd");
     assert!(result.unwrap_err().contains("Footer size"));
 }
+
+#[test]
+fn test_serialize_removes_temporary_file_when_rename_fails() {
+    let root = std::env::temp_dir().join(format!("isbd-rename-{:032x}", rand::random::<u128>()));
+    let destination = root.join("table.isbd");
+    std::fs::create_dir_all(&destination).unwrap();
+
+    let batch = Batch {
+        columns: vec![ColumnBatch::Int64(Int64ColumnBatch {
+            name: "id".into(),
+            values: vec![42],
+        })],
+        num_rows: 1,
+    };
+    let result = serialize_to_file(std::iter::once(Ok(batch)), &destination);
+    let temporary_file_remains = root.join("table.isbd.tmp").exists();
+    std::fs::remove_dir_all(root).unwrap();
+
+    assert!(result.unwrap_err().contains("Failed to rename"));
+    assert!(!temporary_file_remains);
+}

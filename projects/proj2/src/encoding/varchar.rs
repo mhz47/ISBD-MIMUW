@@ -14,15 +14,15 @@ pub fn encode_varchar_page(values: &VarcharValues, rows: Range<usize>) -> Result
     let start = offsets[rows.start];
     let end = offsets[rows.end];
     let page_offsets = &offsets[rows.start..=rows.end];
-    let mut raw = Vec::with_capacity(page_offsets.len());
+    let mut encoded_offsets = Vec::with_capacity(page_offsets.len());
     let mut previous = start;
     for &offset in page_offsets {
-        encode_varint_u64(&mut raw, (offset - previous) as u64);
+        encode_varint_u64(&mut encoded_offsets, (offset - previous) as u64);
         previous = offset;
     }
-    raw.extend_from_slice(&values.as_bytes()[start..end]);
-
-    zstd::encode_all(raw.as_slice(), 3).map_err(|e| format!("Zstd compression failed: {}", e))
+    let text = &values.as_bytes()[start..end];
+    zstd::encode_all(encoded_offsets.as_slice().chain(text), 3)
+        .map_err(|e| format!("Zstd compression failed: {}", e))
 }
 
 /// Decode the offset table and the shared string buffer of one page.
