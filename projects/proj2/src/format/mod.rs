@@ -41,7 +41,104 @@ pub struct BooleanColumnBatch {
 #[derive(Debug, Clone)]
 pub struct VarcharColumnBatch {
     pub name: String,
-    pub values: Vec<String>,
+    pub values: VarcharValues,
+}
+
+impl VarcharColumnBatch {
+    // Build a VARCHAR column from values in row order.
+    pub fn from_values<T: AsRef<str>>(
+        name: impl Into<String>,
+        values: impl IntoIterator<Item = T>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            values: values.into_iter().collect(),
+        }
+    }
+}
+
+/// Concatenated UTF-8 values with one byte offset per row and a final end offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VarcharValues {
+    data: String,
+    offsets: Vec<usize>,
+}
+
+impl Default for VarcharValues {
+    fn default() -> Self {
+        Self {
+            data: String::new(),
+            offsets: vec![0],
+        }
+    }
+}
+
+impl VarcharValues {
+    /// Append one value and record its end offset.
+    pub fn push(&mut self, value: &str) {
+        self.data.push_str(value);
+        self.offsets.push(self.data.len());
+    }
+
+    pub fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, row_idx: usize) -> Option<&str> {
+        let &start = self.offsets.get(row_idx)?;
+        let &end = self.offsets.get(row_idx + 1)?;
+        Some(&self.data[start..end])
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.offsets.windows(2).map(|bounds| &self.data[bounds[0]..bounds[1]])
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.data.as_bytes()
+    }
+
+    pub(crate) fn offsets(&self) -> &[usize] {
+        &self.offsets
+    }
+
+    pub(crate) fn from_parts(data: String, offsets: Vec<usize>) -> Result<Self, String> {
+        if offsets.first() != Some(&0)
+            || offsets.last() != Some(&data.len())
+            || offsets.windows(2).any(|bounds| bounds[0] > bounds[1])
+            || offsets.iter().any(|&offset| !data.is_char_boundary(offset))
+        {
+            return Err("Invalid VARCHAR offsets".into());
+        }
+        Ok(Self { data, offsets })
+    }
+
+    fn replace(&mut self, row_idx: usize, value: &str) -> Result<(), String> {
+        if row_idx >= self.len() {
+            return Err("Row index out of bounds".into());
+        }
+        let start = self.offsets[row_idx];
+        let end = self.offsets[row_idx + 1];
+        self.data.replace_range(start..end, value);
+        for offset in &mut self.offsets[row_idx + 1..] {
+            *offset = *offset - (end - start) + value.len();
+        }
+        Ok(())
+    }
+}
+
+impl<T: AsRef<str>> FromIterator<T> for VarcharValues {
+    fn from_iter<I: IntoIterator<Item = T>>(values: I) -> Self {
+        let mut column = Self::default();
+        for value in values {
+            column.push(value.as_ref());
+        }
+        column
+    }
 }
 
 
@@ -90,12 +187,20 @@ impl Batch {
 }
 
 impl ColumnBatch {
+    fn len(&self) -> usize {
+        match self {
+            ColumnBatch::Int64(col) => col.values.len(),
+            ColumnBatch::Boolean(col) => col.values.len(),
+            ColumnBatch::Varchar(col) => col.values.len(),
+        }
+    }
+
     // Get a clone of the value at the given row index.
     fn get(&self, row_idx: usize) -> Option<CellValue> {
         match self {
             ColumnBatch::Int64(col) => col.values.get(row_idx).map(|&v| CellValue::Int64(v)),
             ColumnBatch::Boolean(col) => col.values.get(row_idx).map(|&v| CellValue::Boolean(v)),
-            ColumnBatch::Varchar(col) => col.values.get(row_idx).cloned().map(CellValue::Varchar),
+            ColumnBatch::Varchar(col) => col.values.get(row_idx).map(|value| CellValue::Varchar(value.to_owned())),
         }
     }
 
@@ -119,12 +224,7 @@ impl ColumnBatch {
                 }
             }
             (ColumnBatch::Varchar(col), CellValue::Varchar(v)) => {
-                if row_idx < col.values.len() {
-                    col.values[row_idx] = v;
-                    Ok(())
-                } else {
-                    Err("Row index out of bounds".into())
-                }
+                col.values.replace(row_idx, &v)
             }
             _ => Err("Type mismatch".into()),
         }

@@ -13,10 +13,9 @@ fn test_page_independence() {
             name: "flag".to_string(),
             values: (0..num_rows).map(|i| i % 2 == 0).collect(),
         }),
-        ColumnBatch::Varchar(VarcharColumnBatch {
-            name: "text".to_string(),
-            values: (0..num_rows).map(|i| format!("row_{}", i)).collect(),
-        }),
+        ColumnBatch::Varchar(VarcharColumnBatch::from_values(
+            "text", (0..num_rows).map(|i| format!("row_{}", i)),
+        )),
     ];
 
     let batch = Batch {

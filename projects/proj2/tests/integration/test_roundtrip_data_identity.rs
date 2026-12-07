@@ -55,10 +55,7 @@ fn test_roundtrip_small_batches_data_identity() {
                     name: "active".to_string(),
                     values: bool_vals[start..end].to_vec(),
                 }),
-                ColumnBatch::Varchar(VarcharColumnBatch {
-                    name: "name".to_string(),
-                    values: varchar_vals[start..end].to_vec(),
-                }),
+                ColumnBatch::Varchar(VarcharColumnBatch::from_values("name", &varchar_vals[start..end])),
             ],
             num_rows: batch_size,
         });
@@ -91,10 +88,7 @@ fn test_roundtrip_single_row_data_identity() {
                 name: "active".to_string(),
                 values: vec![true],
             }),
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "name".to_string(),
-                values: vec!["Solo".to_string()],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("name", ["Solo"])),
         ],
         num_rows: 1,
     };
@@ -128,10 +122,7 @@ fn test_roundtrip_large_batch_data_identity() {
                 name: "active".to_string(),
                 values: bool_vals.clone(),
             }),
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "name".to_string(),
-                values: varchar_vals.clone(),
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("name", &varchar_vals)),
         ],
         num_rows: batch_size,
     };
@@ -161,7 +152,7 @@ fn test_roundtrip_large_batch_data_identity() {
             _ => panic!("Expected Boolean column"),
         }
         match &page_batch.columns[2] {
-            ColumnBatch::Varchar(col) => all_varchar.extend_from_slice(&col.values),
+            ColumnBatch::Varchar(col) => all_varchar.extend(col.values.iter()),
             _ => panic!("Expected Varchar column"),
         }
     }
@@ -194,10 +185,7 @@ fn test_roundtrip_mixed_batch_sizes_data_identity() {
                     name: "active".to_string(),
                     values: bool_vals.clone(),
                 }),
-                ColumnBatch::Varchar(VarcharColumnBatch {
-                    name: "name".to_string(),
-                    values: varchar_vals.clone(),
-                }),
+                ColumnBatch::Varchar(VarcharColumnBatch::from_values("name", varchar_vals)),
             ],
             num_rows: *size,
         });
@@ -224,7 +212,7 @@ fn test_roundtrip_mixed_batch_sizes_data_identity() {
             _ => panic!("Expected Boolean column"),
         }
         match &page_batch.columns[2] {
-            ColumnBatch::Varchar(col) => all_varchar.extend_from_slice(&col.values),
+            ColumnBatch::Varchar(col) => all_varchar.extend(col.values.iter()),
             _ => panic!("Expected Varchar column"),
         }
     }
@@ -243,7 +231,7 @@ fn test_roundtrip_mixed_batch_sizes_data_identity() {
             _ => unreachable!(),
         }
         match &batch.columns[2] {
-            ColumnBatch::Varchar(col) => expected_varchar.extend_from_slice(&col.values),
+            ColumnBatch::Varchar(col) => expected_varchar.extend(col.values.iter()),
             _ => unreachable!(),
         }
     }

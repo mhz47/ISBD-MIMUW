@@ -1,75 +1,45 @@
-use super::vle::{encode_varint, decode_varint};
+use std::io::Read;
+use std::ops::Range;
 
-/// Encode a VARCHAR page: for each string, write length (varint) + UTF-8 bytes, then compress with ZSTD.
-pub fn encode_varchar_page(values: &[String]) -> Result<Vec<u8>, String> {
-    if values.is_empty() {
-        return Ok(Vec::new());
+use super::vle::{encode_varint_u64, read_varint_u64};
+use crate::format::VarcharValues;
+
+/// Encode one page as a Zstd frame of unsigned offset deltas followed by UTF-8 bytes.
+pub fn encode_varchar_page(values: &VarcharValues, rows: Range<usize>) -> Result<Vec<u8>, String> {
+    if rows.start > rows.end || rows.end > values.len() {
+        return Err("VARCHAR page row range out of bounds".into());
     }
-    
-    // Build raw data: length (varint) + bytes for each string.
-    // Estimate capacity: average string length + 2 bytes per varint length prefix.
-    let estimated_size: usize = values.iter().map(|s| s.len() + 2).sum();
-    let mut raw = Vec::with_capacity(estimated_size);
-    for s in values {
-        let bytes = s.as_bytes();
-        encode_varint(&mut raw, bytes.len() as i64);
-        raw.extend_from_slice(bytes);
+
+    let offsets = values.offsets();
+    let start = offsets[rows.start];
+    let end = offsets[rows.end];
+    let page_offsets = &offsets[rows.start..=rows.end];
+    let mut encoded_offsets = Vec::with_capacity(page_offsets.len());
+    let mut previous = start;
+    for &offset in page_offsets {
+        encode_varint_u64(&mut encoded_offsets, (offset - previous) as u64);
+        previous = offset;
     }
-    
-    // Compress with ZSTD.
-    compress(&raw)
+    let text = &values.as_bytes()[start..end];
+    zstd::encode_all(encoded_offsets.as_slice().chain(text), 3)
+        .map_err(|e| format!("Zstd compression failed: {}", e))
 }
 
-/// Decode a VARCHAR page: decompress ZSTD, then parse length (varint) + bytes for each string.
-pub fn decode_varchar_page(data: &[u8]) -> Result<Vec<String>, String> {
-    if data.is_empty() {
-        return Ok(Vec::new());
+/// Decode the offset table and the shared string buffer of one page.
+pub fn decode_varchar_page(data: &[u8], num_rows: usize) -> Result<VarcharValues, String> {
+    let mut decoder = zstd::stream::read::Decoder::new(data)
+        .map_err(|e| format!("Zstd decompression failed: {}", e))?;
+    let mut offsets = Vec::new();
+    let mut offset = 0u64;
+    for _ in 0..=num_rows {
+        let delta = read_varint_u64(&mut decoder)?;
+        offset = offset.checked_add(delta).ok_or("Invalid VARCHAR offsets")?;
+        offsets.push(usize::try_from(offset).map_err(|_| "Invalid VARCHAR offsets")?);
     }
-    
-    // Decompress ZSTD.
-    let raw = decompress(data)?;
-    
-    // Parse strings.
-    // Each string has at least a 1-byte varint length prefix, so max strings = raw.len().
-    // Cap at a reasonable estimate to avoid allocating too much on corrupted data.
-    let mut result = Vec::with_capacity(std::cmp::min(raw.len(), 4096));
-    let mut pos = 0;
-    while pos < raw.len() {
-        let (len, size) = decode_varint(&raw[pos..])?;
-        if len < 0 {
-            return Err(format!("Invalid string length: {}", len));
-        }
-        pos += size;
-        let len = len as usize;
-        
-        if pos + len > raw.len() {
-            return Err("Truncated string data".into());
-        }
-        
-        let s = String::from_utf8(raw[pos..pos+len].into())
-            .map_err(|e| format!("Invalid UTF-8: {}", e))?;
-        result.push(s);
-        pos += len;
-    }
-    
-    Ok(result)
-}
 
-/// Compress data using ZSTD.
-fn compress(data: &[u8]) -> Result<Vec<u8>, String> {
-    if data.is_empty() {
-        return Ok(Vec::new());
-    }
-    
-    zstd::encode_all(data, 3).map_err(|e| format!("ZSTD compression failed: {}", e))
-}
-
-/// Decompress ZSTD data.
-fn decompress(data: &[u8]) -> Result<Vec<u8>, String> {
-    if data.is_empty() {
-        return Ok(Vec::new());
-    }
-    
-    zstd::decode_all(data).map_err(|e| format!("ZSTD decompression failed: {}", e))
+    let mut text = String::new();
+    decoder.read_to_string(&mut text)
+        .map_err(|e| format!("Failed to read VARCHAR text: {}", e))?;
+    VarcharValues::from_parts(text, offsets)
 }
 

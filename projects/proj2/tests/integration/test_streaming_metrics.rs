@@ -14,10 +14,7 @@ fn test_streaming_metrics_multiple_batches() {
             name: "flag".to_string(),
             values: (0..num_rows).map(|i| i % 3 == 0).collect(),
         }),
-        ColumnBatch::Varchar(VarcharColumnBatch {
-            name: "text".to_string(),
-            values: (0..num_rows).map(|_| "abc".to_string()).collect(),
-        }),
+        ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", (0..num_rows).map(|_| "abc"))),
     ];
 
     let batch = Batch { columns, num_rows };
@@ -82,14 +79,8 @@ fn test_streaming_metrics_multiple_same_type_columns() {
             name: "b".to_string(),
             values: vec![100, 200, 300],
         }),
-        ColumnBatch::Varchar(VarcharColumnBatch {
-            name: "x".to_string(),
-            values: vec!["ab".to_string(), "cd".to_string(), "ef".to_string()],
-        }),
-        ColumnBatch::Varchar(VarcharColumnBatch {
-            name: "y".to_string(),
-            values: vec!["hello".to_string(), "world".to_string(), "foo".to_string()],
-        }),
+        ColumnBatch::Varchar(VarcharColumnBatch::from_values("x", ["ab", "cd", "ef"])),
+        ColumnBatch::Varchar(VarcharColumnBatch::from_values("y", ["hello", "world", "foo"])),
     ];
     let batch = Batch { columns, num_rows: 3 };
     let tmp = "/tmp/test_streaming_multi_col.isbd";
@@ -112,6 +103,38 @@ fn test_streaming_metrics_multiple_same_type_columns() {
     let y = varchar_metrics.iter().find(|m| m.name == "y").unwrap();
     assert_eq!(x.char_count, 6);  // "ab" + "cd" + "ef" = 6
     assert_eq!(y.char_count, 13); // "hello" + "world" + "foo" = 13
+
+    std::fs::remove_file(tmp).ok();
+}
+
+#[test]
+fn test_streaming_metrics_columns_with_same_name() {
+    let batches = [
+        Batch {
+            columns: vec![
+                ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", ["a"])),
+                ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", ["hello"])),
+            ],
+            num_rows: 1,
+        },
+        Batch {
+            columns: vec![
+                ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", ["bc"])),
+                ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", ["world"])),
+            ],
+            num_rows: 1,
+        },
+    ];
+    let tmp = "/tmp/test_streaming_same_name.isbd";
+    serialize_to_file(batches.into_iter().map(Ok), tmp).unwrap();
+
+    let iter = BatchIterator::new(tmp).unwrap();
+    let (_, _, varchar_metrics) = calculate_metrics_stream(iter).unwrap();
+    assert_eq!(varchar_metrics.len(), 2);
+    assert_eq!(varchar_metrics[0].name, "text");
+    assert_eq!(varchar_metrics[0].char_count, 3);
+    assert_eq!(varchar_metrics[1].name, "text");
+    assert_eq!(varchar_metrics[1].char_count, 10);
 
     std::fs::remove_file(tmp).ok();
 }

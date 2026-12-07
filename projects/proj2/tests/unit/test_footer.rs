@@ -66,3 +66,34 @@ fn test_footer_roundtrip_variable_page_sizes() {
 
     assert_eq!(deserialized.columns[0].page_row_counts, vec![1024, 1024, 452]);
 }
+
+#[test]
+fn test_footer_invalid_column_count() {
+    let serialized = serialize_footer(&FileFooter {
+        num_rows: 0,
+        num_columns: u64::MAX,
+        columns: vec![],
+    });
+
+    let err = deserialize_footer(&serialized).unwrap_err();
+    assert!(err.contains("only 0 fit in the remaining bytes"));
+}
+
+#[test]
+fn test_footer_invalid_page_count() {
+    let serialized = serialize_footer(&FileFooter {
+        num_rows: 2,
+        num_columns: 1,
+        columns: vec![ColumnSchema {
+            name: "id".to_string(),
+            column_type: ColumnType::Int64,
+            num_pages: 2,
+            page_offsets: vec![5, 6],
+            page_compressed_sizes: vec![],
+            page_row_counts: vec![],
+        }],
+    });
+
+    let err = deserialize_footer(&serialized).unwrap_err();
+    assert!(err.contains("declares 2 pages, only 0 fit"));
+}

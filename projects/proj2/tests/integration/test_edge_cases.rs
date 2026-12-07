@@ -1,20 +1,13 @@
-use isbd_dbms::format::{Batch, ColumnBatch, Int64ColumnBatch, BooleanColumnBatch, VarcharColumnBatch};
+use isbd_dbms::format::{serialize_to_file, Batch, BatchIterator, ColumnBatch, ColumnType, Int64ColumnBatch, BooleanColumnBatch, VarcharColumnBatch, PAGE_SIZE};
 use super::utils::{deserialize_file, serialize_batches};
 
 #[test]
 fn test_roundtrip_mixed_strings() {
     let batch = Batch {
         columns: vec![
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "mixed".to_string(),
-                values: vec![
-                    "".to_string(),
-                    "a".to_string(),
-                    " ".to_string(),
-                    "hello\nworld".to_string(),
-                    "tab\there".to_string(),
-                ],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values(
+                "mixed", ["", "a", " ", "hello\nworld", "tab\there"],
+            )),
         ],
         num_rows: 5,
     };
@@ -28,11 +21,7 @@ fn test_roundtrip_mixed_strings() {
     assert_eq!(deserialized.len(), 1);
     match &deserialized[0].columns[0] {
         ColumnBatch::Varchar(col) => {
-            assert_eq!(col.values[0], "");
-            assert_eq!(col.values[1], "a");
-            assert_eq!(col.values[2], " ");
-            assert_eq!(col.values[3], "hello\nworld");
-            assert_eq!(col.values[4], "tab\there");
+            assert_eq!(col.values.iter().collect::<Vec<_>>(), ["", "a", " ", "hello\nworld", "tab\there"]);
         }
         _ => panic!("Expected Varchar column"),
     }
@@ -81,10 +70,7 @@ fn test_roundtrip_empty_table() {
                 name: "active".to_string(),
                 values: vec![],
             }),
-            ColumnBatch::Varchar(VarcharColumnBatch {
-                name: "text".to_string(),
-                values: vec![],
-            }),
+            ColumnBatch::Varchar(VarcharColumnBatch::from_values("text", std::iter::empty::<&str>())),
         ],
         num_rows: 0,
     };
@@ -98,4 +84,55 @@ fn test_roundtrip_empty_table() {
     assert_eq!(deserialized.len(), 0);
 
     std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn test_roundtrip_rows_without_columns() {
+    let path = std::env::temp_dir().join(format!(
+        "isbd-zero-columns-{:032x}.isbd",
+        rand::random::<u128>()
+    ));
+    let batch = Batch {
+        columns: Vec::new(),
+        num_rows: PAGE_SIZE + 1,
+    };
+    serialize_to_file(std::iter::once(Ok(batch)), &path).unwrap();
+
+    let batches = BatchIterator::new(&path).unwrap();
+    let row_counts = batches
+        .map(|batch| {
+            let batch = batch.unwrap();
+            assert!(batch.columns.is_empty());
+            batch.num_rows
+        })
+        .collect::<Vec<_>>();
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(row_counts, [PAGE_SIZE, 1]);
+}
+
+#[test]
+fn test_checked_in_sample_matches_current_format() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/sample.isbd");
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(b"ISBD2"));
+    assert!(bytes.ends_with(b"2DBSI"));
+
+    let mut batches = BatchIterator::new(path).unwrap();
+    let types: Vec<_> = batches
+        .columns()
+        .iter()
+        .map(|column| &column.column_type)
+        .collect();
+    assert_eq!(
+        types,
+        [
+            &ColumnType::Int64,
+            &ColumnType::Boolean,
+            &ColumnType::Varchar,
+            &ColumnType::Varchar,
+        ]
+    );
+    assert_eq!(batches.next().unwrap().unwrap().num_rows, 10);
+    assert!(batches.next().is_none());
 }

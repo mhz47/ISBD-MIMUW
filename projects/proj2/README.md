@@ -30,14 +30,14 @@ W katalogu `projects/proj2/`:
 
 **Generowanie pliku testowego:**
 ```bash
-./target/release/isbd-generator   # domyślnie: 10 wierszy -> data/sample.isbd
+./target/release/isbd-generator --output data/generated.isbd   # 10 wierszy
 ./target/release/isbd-generator --rows 500000 --output data/large.isbd
 ```
 
 Program akceptuje dwa argumenty:
 
 - `--rows N`: liczba wierszy do wygenerowania, domyślna wartość `10`,
-- `--output PATH`: ścieżka do pliku wyjściowego, domyślna wartość `data/sample.isbd`.
+- `--output PATH`: ścieżka do pliku wyjściowego. Domyślnie generator zapisuje losowe dane do `data/sample.isbd`, nadpisując dołączony przykład.
 
 Generator tworzy losowe dane i streamuje je batch po batchu do serializatora (batch po `PAGE_SIZE = 1024` wierszy, ostatni batch może być mniejszy). Symuluje to realistyczne wczytywanie danych.
 
@@ -56,19 +56,19 @@ Generator tworzy losowe dane i streamuje je batch po batchu do serializatora (ba
 
 Program wczytuje plik używając strumieniowego deserializatora, co pozwala przetwarzać pliki większe niż dostępna pamięć RAM. Metryki są obliczane batch po batchu bez ładowania całego pliku do pamięci.
 
-**Przykład wyjścia**:
+**Przykład wyjścia dla dołączonego `data/sample.isbd`**:
 ```
 Loading file: data/sample.isbd
 
 --- INT64 Metrics ---
-Column 'id': average = 682.8000
+Column 'id': average = 591.1000
 
 --- BOOLEAN Metrics ---
-Column 'active': binary entropy = 0.8813
+Column 'active': binary entropy = 0.9710
 
 --- VARCHAR Metrics ---
-Column 'name': character count = 72
-Column 'description': character count = 324
+Column 'name': ASCII character count = 67
+Column 'description': ASCII character count = 273
 ```
 
 ---
@@ -76,11 +76,11 @@ Column 'description': character count = 324
 ## Format pliku ISBD i implementacja
 
 ### Format
-Format pliku ISBD to własny binarny format kolumnowy inspirowany Apache Parquet. Struktura pliku:
+Format pliku ISBD to własny binarny format kolumnowy inspirowany Apache Parquet. Poniżej układ bieżącej wersji `ISBD2` dla batchy wejściowych do 1024 wierszy.
 
 ```
 +------------------+
-|  Magic "ISBD1"   |  (5 bajtów, identyfikacja formatu)
+|  Magic "ISBD2"   |  (5 bajtów, identyfikacja formatu)
 +------------------+
 |  Batch 0, Kol 0  |  (niezależnie skompresowany, do 1024 wierszy)
 |  Batch 0, Kol 1  |  
@@ -88,15 +88,24 @@ Format pliku ISBD to własny binarny format kolumnowy inspirowany Apache Parquet
 |  Batch 1, Kol 0  |  
 |  ...             |
 +------------------+
-|  Stopka (Footer) |  (num_rows, num_columns, schematy kolumn z offsetami + liczbą wierszy per page)
+|  Stopka (Footer) |  (num_rows, num_columns, schematy kolumn z offsetami, rozmiarami i liczbą wierszy stron)
 +------------------+
 |  Długość stopki  |  (8 bajtów, u64 LE - rozmiar metadanych stopki powyżej)
 +------------------+
-|  Magic "1DBSI"   |  (5 bajtów, odwrócone, weryfikacja integralności)
+|  Magic "2DBSI"   |  (5 bajtów, odwrócona sygnatura formatu)
 +------------------+
 ```
 
-Dane są zapisywane batch po batchu (wszystkie kolumny batcha 0, następnie batch 1 itd.), co umożliwia strumieniowy serializator pracujący na iteratorze - każdy batch jest kodowany i zapisywany natychmiast. Kolumny są dzielone na fragmenty po `PAGE_SIZE = 1024` wierszy, każdy skompresowany niezależnie. Stopka przechowuje offsety oraz liczbę wierszy per page, pozwalając deserializatorowi użyć `seek()` do bezpośredniego dostępu do dowolnego page'a bez ładowania całej kolumny. Magic bytes `ISBD1`/`1DBSI` na początku i końcu pliku weryfikują integralność danych.
+Dane są zapisywane batch po batchu (wszystkie kolumny batcha 0, następnie batch 1 itd.), co umożliwia strumieniowy serializator pracujący na iteratorze - każdy batch jest kodowany i zapisywany natychmiast. Kolumny są dzielone na fragmenty po maksymalnie `PAGE_SIZE = 1024` wierszy, każdy skompresowany niezależnie. W obrębie batcha serializator zapisuje wszystkie strony pierwszej kolumny, potem wszystkie strony drugiej itd. Stopka przechowuje offsety oraz liczbę wierszy per page, pozwalając deserializatorowi użyć `seek()` do bezpośredniego dostępu do dowolnego page'a bez ładowania całej kolumny.
+
+### Format ISBD2
+
+W pierwotnej wersji plik miał sygnatury `ISBD1` i `1DBSI`. Wewnątrz
+ramki ZSTD przed każdym napisem `VARCHAR` występowała jego długość
+kodowana jako ZigZag + VLE. W `ISBD2` sygnatury to `ISBD2` i `2DBSI`,
+a strona `VARCHAR` zawiera wspólną tablicę offsetów przed blokiem tekstu.
+Czytnik przyjmuje wyłącznie `ISBD2`. Starsze pliki
+należy odtworzyć z danych źródłowych bieżącym serializatorem.
 
 ### Kompresja w zależności od typu kolumny
 
@@ -104,7 +113,7 @@ Dane są zapisywane batch po batchu (wszystkie kolumny batcha 0, następnie batc
 
 Dla kolumn INT64 zastosowano trójetapową kompresję na poziomie page'a:
 
-1. **Delta encoding**: zamiast przechowywać wartości $v_0, v_1, \dots, v_n$, przechowuje się różnice $\Delta_i = v_i - v_{i-1}$ (dla $i=0$: $\Delta_0 = v_0$). Dla danych posortowanych lub wolno rosnących (np. identyfikatory, timestampy) delty są małe. Delta jest resetowana na początku każdego page'a - pierwszy wiersz przechowuje pełną wartość, co gwarantuje niezależność page'ów.
+1. **Delta encoding**: zamiast przechowywać wartości $v_0, v_1, \dots, v_n$, przechowuje się różnice $\Delta_i = v_i - v_{i-1}$ (dla $i=0$: $\Delta_0 = v_0$). Odejmowanie przy kodowaniu i dodawanie przy odtwarzaniu wartości odbywają się modulo $2^{64}$, a wynik jest interpretowany jako `i64`. Dla danych posortowanych lub wolno rosnących (np. identyfikatory, timestampy) delty są małe. Delta jest resetowana na początku każdego page'a - pierwszy wiersz przechowuje pełną wartość, co gwarantuje niezależność page'ów.
 
 
 2. **ZigZag encoding**: mapuje liczby ze znakiem na bezznakowe.
@@ -119,55 +128,56 @@ Każda wartość boolean zajmuje dokładnie 1 bit (true = 1, false = 0), pakowan
 
 #### ZSTD dla VARCHAR
 
-Napis VARCHAR jest kodowany jako: długość (varint) + dane (bajty UTF-8). Każdy page jest następnie niezależnie kompresowany algorytmem ZSTD, który oferuje wysoki stopień skrócenia przy szybkiej dekompresji.
+Każda strona `VARCHAR` jest jedną ramką ZSTD. Zawiera `N + 1` offsetów zapisanych jako delty VLE bez znaku, a potem wspólny blok UTF-8. Pierwsza delta to zero, a kolejne odpowiadają długościom napisów w bajtach. Czytnik zna liczbę wierszy `N` ze stopki.
 
 ### Reprezentacja w pamięci
 
-Dane w pamięci są przechowywane w formacie SoA, co optymalizuje lokalność cache i umożliwia operacje SIMD. Deserializator używa strumieniowego odczytu pliku i wczytuje tylko page potrzebny dla danego batcha. Liczba wierszy per page jest odczytywana z tablicy `page_row_counts` w stopce, więc deserializator wie dokładnie, ile wartości zdekodować (kluczowe dla bit-packingu BOOLEAN, gdzie liczba bitów musi zgadzać się z liczbą wierszy). Dla kolumn BOOLEAN odczytywane są tylko potrzebne bity z page'a, dla INT64 i VARCHAR dekodowany jest jeden page na raz. Oznacza to, że żadna kolumna nie jest w całości ładowana do pamięci, a w RAM znajduje się tylko jeden page.
+Dane w pamięci są przechowywane w formacie SoA, co optymalizuje lokalność cache i umożliwia operacje SIMD. Kolumna `VARCHAR` używa jednego `String` i `Vec<usize>` z offsetami bajtowymi, które wyznaczają zakres każdego napisu. Deserializator czyta plik strumieniowo. Bieżący batch zawiera do jednej zdekodowanej strony na każdą kolumnę. Liczba wierszy na stronie pochodzi z `page_row_counts` w stopce.
 
 ### Semantyka batchy i page'ów
 
-Serializator akceptuje batche o dowolnym rozmiarze. Zależność między batchami wejściowymi a page'ami na dysku zależy od rozmiaru batcha:
+Serializator akceptuje batche o różnej liczbie wierszy. Wszystkie batche muszą mieć te same nazwy i typy kolumn w tej samej kolejności, a każda kolumna musi zawierać dokładnie `num_rows` wartości. Podział na page'e zależy od rozmiaru batcha.
 
 | Rozmiar batcha | Serializacja | Deserializacja |
 |----------------|--------------|----------------|
-| **≤ PAGE_SIZE**  | Batch staje się jednym page'em na kolumnę | Zwraca jeden batch na page - początkowa struktura zachowana 1:1 |
+| **0** | Batch dostarcza schemat, zapisuje 0 stron | Czytnik zwraca 0 batchy danych dla tej partii |
+| **≤ PAGE_SIZE**  | Batch staje się jednym page'em na kolumnę | Zwraca jeden batch - początkowa struktura zachowana 1:1 |
 | **> PAGE_SIZE**  | Batch dzieli się na wiele page'ów po maksymalnie 1024 wiersze | Zwraca wiele batchy (po jednym na page) - granice batchy się zmieniają |
 
-Niezależnie od rozmiaru batcha, dane są zawsze bitowo identyczne po roundtripie. Różnicą jest to, że batch większy niż `PAGE_SIZE` jest dzielony na wiele page'ów na dysku, a deserializator zwraca po jednym batchu na page zamiast jednego batchu na oryginalny input.
+Po roundtripie zachowane są wartości i kolejność wierszy.
+
+Plik bez kolumn przechowuje liczbę wierszy w stopce. Czytnik zwraca wtedy partie po maksymalnie 1024 wiersze.
 
 ### Wymagania pamięciowe
 
-Zużycie RAM nie rośnie wraz z rozmiarem pliku. Zależy ono od trzech czynników:
+Stopka zawiera indeks, którego rozmiar rośnie z liczbą stron. Poza stopką i buforami przetwarzania zużycie RAM zależy od trzech czynników.
 
-1. **Liczba kolumn** - każda kolumna wymaga jednego page'a danych w pamięci na raz. Więcej kolumn oznacza proporcjonalnie więcej RAM.
+1. **Liczba kolumn** - na każdą z nich przypada do jednej zdekodowanej strony w bieżącej partii.
 
 
 2. **Długość napisów VARCHAR** - czynnik zmienny. Rozmiar page'a VARCHAR zależy od całkowitej długości napisów we wszystkich wierszach - dla typowych danych (imiona, opisy itp.) jest to kilka do kilkuset KB.
 
 
-3. **Rozmiar page'a** - maksymalnie `PAGE_SIZE = 1024` wierszy. Serializator i deserializator przetwarzają jeden page na raz, więc pamięć jest ograniczona rozmiarem jednego page'a na kolumnę.
+3. **Rozmiar page'a** - maksymalnie `PAGE_SIZE = 1024` wierszy. Rozmiar strony w bajtach zależy od typu i wartości.
 
-W praktyce oznacza to, że plik z milionami wierszy i dziesiątkami kolumn można przetworzyć na maszynie z kilkuset MB RAM (o ile pojedyncze napisy VARCHAR nie są ekstremalnie długie).
+Plik większy od dostępnego RAM można przetworzyć, jeśli bieżący batch, bufory i indeks stron mieszczą się w pamięci.
 
 ### Maksymalne rozmiary danych w polach
 
 Format obsługuje bardzo duże pliki:
 
-- **INT64** - pełny zakres i64 (−2⁶³ … 2⁶³−1), kodowany jako delta + ZigZag + varint (do 9 bajtów na wartość),
+- **INT64** - pełny zakres i64 (−2⁶³ … 2⁶³−1), kodowany jako delta + ZigZag + varint,
 - **BOOLEAN** - 1 bit na wartość,
-- **VARCHAR** - każdy napis może mieć do ~9.2 EB (2⁶³−1 bajtów), kodowany jako długość (varint) + bajty UTF-8, kompresja ZSTD per page (teoretycznie page z samymi tak długimi napisami przekroczyłby możliwy zakres rozmiaru page'a w stopce (u64), ale w praktyce jest to niemożliwe ze względu ograniczenia sprzętowe),
-- **liczba wierszy** - do 2⁶⁴−1, zapisane jako u64 w stopce,
-- **liczba kolumn** - bez sztywnego limitu (ochrona przed przekroczeniem pamięci: limit rozmiaru stopki do 64 MB)*,
-- **rozmiar pliku** - do ~16 EB (2⁶⁴−1 bajtów), ograniczony offsetami u64 page'ów.
+- **VARCHAR** - offsety na stronie są kodowane jako `u64`. W praktyce rozmiar strony ogranicza pamięć na tekst, offsety i bufory kodowania,
+- **liczba wierszy** - pole `u64` w stopce mieści do 2⁶⁴−1. Dla pliku z kolumnami rzeczywisty limit wierszy zależy od liczby stron mieszczących się w indeksie i od `PAGE_SIZE`,
+- **liczba kolumn** - ograniczona rozmiarem schematu i indeksu, które muszą zmieścić się w stopce do 64 MiB*,
+- **offsety stron w pliku** - pola `u64` mają zakres do 2⁶⁴−1 bajtów (około 16 EiB).
 
-Praktycznym limitem dla większości użycia jest przestrzeń dyskowa i czas przetwarzania, a nie pamięć. Strumieniowa architektura gwarantuje, że zużycie RAM pozostaje proporcjonalne do liczby kolumn i rozmiaru page'a, niezależnie od liczby wierszy w pliku.
-
-<small>\* Limit rozmiaru stopki chroni przed atakami DoS i przekroczeniem pamięci: złośliwy plik z milionem kolumn lub stron spowodowałby błąd przy deserializacji, zanim zostanie zaalokowana duża ilość pamięci. W praktyce stopka rośnie proporcjonalnie do liczby kolumn × liczby page'ów.</small>
+<small>\* Limit 64 MiB dotyczy zakodowanej stopki. Poza schematem zawiera ona po 20 bajtów na stronę każdej kolumny. Czytnik sprawdza rozmiar przed wczytaniem stopki, a serializator przed jej zakodowaniem.</small>
 
 ### Bezpieczeństwo transakcyjne
 
-Serializator najpierw zapisuje dane do pliku tymczasowego (`.tmp`), a dopiero po pomyślnym zapisie wszystkich danych na dysk wykonuje `std::fs::rename()`. Ta atomowa operacja POSIX gwarantuje, że jeśli proces upadnie w trakcie zapisu, ostateczny plik `.isbd` pozostaje nienaruszony - na dysku znajduje się albo stary, poprawny plik, albo nic (nigdy uszkodzony plik częściowy).
+Serializator zapisuje dane do pliku tymczasowego (`.tmp`), opróżnia bufor i po zamknięciu pliku wykonuje `std::fs::rename()`. Ta atomowa operacja POSIX gwarantuje, że jeśli proces upadnie w trakcie zapisu, ostateczny plik `.isbd` pozostaje nienaruszony - na dysku znajduje się albo stary, poprawny plik, albo nic (nigdy uszkodzony plik częściowy). Zapisy na tę samą ścieżkę trzeba wykonywać kolejno. Trwałość po awarii systemu wymaga osobnej synchronizacji pliku i katalogu nadrzędnego.
 
 
 ### Metryki
@@ -188,7 +198,7 @@ gdzie $p$ to ułamek wartości `true`.
 
 $$\sum_{i=1}^{n} \text{chars}(s_i)$$
 
-Liczba znaków ASCII we wszystkich napisach.
+Liczba znaków ASCII we wszystkich napisach. Dla pliku z zerem wierszy viewer wypisuje zera dla wszystkich kolumn.
 
 
 
@@ -207,9 +217,8 @@ make test-integration  # tylko testy integracyjne
 
 **Testy jednostkowe** weryfikują poprawność każdego komponentu kodowania osobno: VLE (varint), delta encoding, bit-packing BOOLEAN, kompresja ZSTD dla VARCHAR, serializacja stopki, obliczanie metryk oraz dostęp na poziomie wiersza (get/set).
 
-**Testy integracyjne** sprawdzają pełne przepływy przez serializację i deserializację: roundtrip z weryfikacją tożsamości danych (małe i duże batche, zmienne rozmiary), przypadki brzegowe (puste stringi, ekstremalne wartości INT64), obsługę błędów (uszkodzony header, obcięte pliki, puste dane), niezależność page'ów (seek do dowolnego page'a bez wczytywania poprzednich) oraz metryki strumieniowe. Dodatkowo mamy roundtrip pod ograniczoną pamięcią.
-Test używa `ulimit -v`** do ograniczenia przestrzeni adresowej procesu do 256 MB, generuje plik z 20_000_000 wierszy, deserializuje go i porównuje metryki z wynikiem bez limitu. 
+**Testy integracyjne** sprawdzają pełne przepływy przez serializację i deserializację: roundtrip z weryfikacją tożsamości danych (małe i duże batche, zmienne rozmiary), przypadki brzegowe (puste stringi, ekstremalne wartości INT64), obsługę błędów (uszkodzony header, obcięte pliki, puste dane), odczyt wielostronicowy oraz metryki strumieniowe. Test odczytu wielostronicowego czyta trzy kolejne batche i sprawdza liczbę wierszy oraz wartości `INT64` w ostatnim batchu.
 
-Testy roundtrip teoretycznie mogą ukryć błędy symetryczne, jeśli ten sam błąd występuje zarówno w serializatorze, jak i w deserializatorze. Ryzyko to jest zminimalizowane dzięki testom jednostkowym, które weryfikują surowe bajty kodowania oraz testują funkcje kodowania niezależnie od dekodowania. Dodatkowo test page independence weryfikuje offsety zapisane w stopce - seek do konkretnego page'a bez wczytywania poprzednich wykryłby błędy w kolejności lub wartościach offsetów, nawet gdyby serializator i deserializator zawierały ten sam symetryczny błąd.
+Test pamięciowy używa Basha i `ulimit -v`, by ograniczyć wirtualną przestrzeń adresową generatora i czytnika osobno do 256 MiB. Generuje plik z 20 mln wierszy i porównuje liczbę oraz nazwy metryk z wynikiem odczytu bez limitu; nie porównuje wartości metryk.
 
-<small>\*\* `ulimit -v` jest kompromisem na potrzeby testowania przetwarzania danych większych niż dostępna pamięć RAM. `systemd-run --scope -p MemoryMax` ogranicza fizyczną pamięć za pomocą cgroups v2, ale wymaga uprawnień administratora, co komplikuje automatyczne testy. `ulimit -v` ogranicza wirtualną przestrzeń adresową procesu. Jest mniej precyzyjne, ale wystarczające, bo przy próbie wczytania wszystkich wierszy do pamięci na raz, przestrzeń adresowa i tak przekroczyłaby limit.</small>
+Testy roundtrip teoretycznie mogą ukryć błędy symetryczne, jeśli ten sam błąd występuje zarówno w serializatorze, jak i w deserializatorze. Ryzyko to jest zminimalizowane dzięki testom jednostkowym, które weryfikują surowe bajty kodowania oraz testują funkcje kodowania niezależnie od dekodowania.

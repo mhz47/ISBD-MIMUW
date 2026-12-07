@@ -1,8 +1,51 @@
-pub const MAGIC_HEADER: &[u8] = b"ISBD1";
-pub const MAGIC_FOOTER: &[u8] = b"1DBSI";
+pub const MAGIC_HEADER: &[u8] = b"ISBD2";
+pub const MAGIC_FOOTER: &[u8] = b"2DBSI";
 
 /// Size of the footer length field (u64 little-endian).
 pub const FOOTER_LENGTH_SIZE: usize = 8;
+pub const MAX_FOOTER_SIZE: u64 = 64 * 1024 * 1024;
+
+const COLUMN_HEADER_SIZE: usize = 13;
+const PAGE_METADATA_SIZE: usize = 20;
+const FOOTER_HEADER_SIZE: u64 = 16;
+
+/// Maximum number of pages per column when all columns have the same page count.
+/// Returns zero if the schema is empty or a page for every column would not fit.
+pub fn max_pages_per_column<'a>(column_names: impl IntoIterator<Item = &'a str>) -> usize {
+    let (schema_size, pages_size) = column_names.into_iter().fold(
+        (FOOTER_HEADER_SIZE, 0),
+        |(schema_size, pages_size), name| {
+            (
+                schema_size + COLUMN_HEADER_SIZE as u64 + name.len() as u64,
+                pages_size + PAGE_METADATA_SIZE as u64,
+            )
+        },
+    );
+    MAX_FOOTER_SIZE
+        .saturating_sub(schema_size)
+        .checked_div(pages_size)
+        .unwrap_or_default() as usize
+}
+
+pub(crate) fn validate_footer_size(size: u64) -> Result<(), String> {
+    if size > MAX_FOOTER_SIZE {
+        return Err(format!(
+            "Footer size {} bytes exceeds maximum {} bytes",
+            size, MAX_FOOTER_SIZE
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn serialized_footer_size(footer: &super::FileFooter) -> u64 {
+    // Two u64 counters, then one length, type and two page counters per column.
+    FOOTER_HEADER_SIZE + footer.columns.iter().map(|col| {
+        COLUMN_HEADER_SIZE as u64 + col.name.len() as u64
+            + 8 * col.page_offsets.len() as u64
+            + 8 * col.page_compressed_sizes.len() as u64
+            + 4 * col.page_row_counts.len() as u64
+    }).sum::<u64>()
+}
 
 /// Serialize the footer metadata to bytes.
 /// The footer contains: num_rows, num_columns, and column schemas with page offsets,
@@ -52,14 +95,7 @@ pub fn serialize_footer(footer: &super::FileFooter) -> Vec<u8> {
 /// The footer contains: num_rows, num_columns, and column schemas with page offsets,
 /// compressed sizes, and row counts.
 pub fn deserialize_footer(data: &[u8]) -> Result<super::FileFooter, String> {
-    // Validate footer size before any parsing to fail fast on malicious files.
-    const MAX_FOOTER_SIZE: usize = 64 * 1024 * 1024; // 64 MB
-    if data.len() > MAX_FOOTER_SIZE {
-        return Err(format!(
-            "Footer size {} bytes exceeds maximum {} bytes",
-            data.len(), MAX_FOOTER_SIZE
-        ));
-    }
+    validate_footer_size(data.len() as u64)?;
 
     let mut pos = 0;
 
@@ -82,8 +118,16 @@ pub fn deserialize_footer(data: &[u8]) -> Result<super::FileFooter, String> {
     pos += 8;
 
     // Read column schemas.
-    let mut columns = Vec::with_capacity(num_columns as usize);
-    for _ in 0..num_columns {
+    let max_columns = (data.len() - pos) / COLUMN_HEADER_SIZE;
+    if num_columns > max_columns as u64 {
+        return Err(format!(
+            "Footer declares {} columns, only {} fit in the remaining bytes",
+            num_columns, max_columns
+        ));
+    }
+    let column_count = num_columns as usize;
+    let mut columns = Vec::with_capacity(column_count);
+    for column_idx in 0..column_count {
         // Name length.
         if pos + 4 > data.len() {
             return Err("File too short for column name length".into());
@@ -94,7 +138,7 @@ pub fn deserialize_footer(data: &[u8]) -> Result<super::FileFooter, String> {
         pos += 4;
 
         // Name bytes.
-        if pos + name_len > data.len() {
+        if name_len > data.len() - pos {
             return Err("File too short for column name".into());
         }
         let name = String::from_utf8(data[pos..pos+name_len].into())
@@ -128,8 +172,24 @@ pub fn deserialize_footer(data: &[u8]) -> Result<super::FileFooter, String> {
         }
         let num_offsets = u32::from_le_bytes(
             data[pos..pos+4].try_into().expect("offsets count is exactly 4 bytes")
-        ) as usize;
+        );
         pos += 4;
+        if num_offsets != num_pages {
+            return Err(format!("Column {}: page_offsets length {} != num_pages {}",
+                name, num_offsets, num_pages));
+        }
+
+        let remaining_headers = (column_count - column_idx - 1) * COLUMN_HEADER_SIZE;
+        let page_bytes = (data.len() - pos).checked_sub(remaining_headers)
+            .ok_or("Footer too short for remaining column headers")?;
+        let max_pages = page_bytes / PAGE_METADATA_SIZE;
+        if u64::from(num_offsets) > max_pages as u64 {
+            return Err(format!(
+                "Column {} declares {} pages, only {} fit in the remaining bytes",
+                name, num_offsets, max_pages
+            ));
+        }
+        let num_offsets = num_offsets as usize;
         let mut page_offsets = Vec::with_capacity(num_offsets);
         for _ in 0..num_offsets {
             if pos + 8 > data.len() {
@@ -163,20 +223,6 @@ pub fn deserialize_footer(data: &[u8]) -> Result<super::FileFooter, String> {
                 data[pos..pos+4].try_into().expect("page row count is exactly 4 bytes")
             ));
             pos += 4;
-        }
-
-        // Validate that all page arrays have the same length as num_pages.
-        if page_offsets.len() != num_pages as usize {
-            return Err(format!("Column {}: page_offsets length {} != num_pages {}",
-                name, page_offsets.len(), num_pages));
-        }
-        if page_compressed_sizes.len() != num_pages as usize {
-            return Err(format!("Column {}: page_compressed_sizes length {} != num_pages {}",
-                name, page_compressed_sizes.len(), num_pages));
-        }
-        if page_row_counts.len() != num_pages as usize {
-            return Err(format!("Column {}: page_row_counts length {} != num_pages {}",
-                name, page_row_counts.len(), num_pages));
         }
 
         columns.push(super::ColumnSchema {
